@@ -58,7 +58,7 @@ class CmdVelControlNode(Node):
         # Odom 座標系での停止ポイントリストを格納すること！
         self.stop_points = [
             #`emcl no point wo insert suru.`
-            (104.68077,-21.02436), # 横断歩道１（emclのodom座標系での位置）
+            (104.99480290518848,-25.67541363388848), # 横断歩道１（emclのodom座標系での位置）
             (33.253646,  72.491326),  # 横断歩道2 # TODO 更新
             #(63.6472,  35.7471),  # 横断歩道2
             #(140.067,  29.0186),  # 横断歩道3
@@ -68,7 +68,7 @@ class CmdVelControlNode(Node):
             #(224.8,   -97.1773),  # 点字2
             ]   
         
-        self.distance_threshold = 2.0 #[m]
+        self.distance_threshold = 1.28 #[m]
         self.current_stop_point_index = 0 # 最初の停止ポイントからスタート
         self.current_target = self.stop_points[self.current_stop_point_index]
 
