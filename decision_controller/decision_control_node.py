@@ -26,6 +26,7 @@ class CmdVelControlNode(Node):
 
         # /odom: 自己位置
         self.odom_subscription = self.create_subscription(Odometry,'odom',self.odom_callback,10)
+        # odomは誰がだしている？？
         
 
         # /obstacle_detected: 障害物検知（True = 障害物あり）
@@ -39,16 +40,15 @@ class CmdVelControlNode(Node):
         # Publisher
         # =========================
         self.publisher = self.create_publisher(Twist, 'cmd_vel', 10)
-        
 
         # =========================
         # 基本状態フラグ
         # =========================
         self.go_flag = True                # SPACE で GO/NOGO 切り替え
-        self.current_cmd_vel = Twist()     # /cmd_vel_tmp からの現在コマンド
+        self.current_cmd_vel: Twist = Twist()     # /cmd_vel_tmp からの現在コマンド
 
         # デフォルトの停止コマンド
-        self.default_stop_cmd = Twist()
+        self.default_stop_cmd: Twist = Twist()
         self.default_stop_cmd.linear.x = 0.0
         self.default_stop_cmd.angular.z = 0.0
 
@@ -156,8 +156,8 @@ class CmdVelControlNode(Node):
             return None
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
-    
-    
+
+
     def monitor_keyboard_input(self):
         """キーボード入力を監視し、SPACE / P / Q に応じて操作。"""
         while rclpy.ok():
@@ -189,11 +189,10 @@ class CmdVelControlNode(Node):
         # Publish updated cmd_vel
         self.publish_cmd_vel()
 
-    
     # ============================================================
     # Target management
     # ============================================================
-    def resume_to_next_target(self):
+    def resume_to_next_target(self)-> None:
         # 
         # 停止ポイント到達後、次のターゲット（停止ポイント or ゴール）へ進む
         if not self.reached_target_flag:
@@ -222,17 +221,17 @@ class CmdVelControlNode(Node):
     # ============================================================
     # cmd_vel publishing
     # ============================================================
-    def publish_cmd_vel(self):
+    def publish_cmd_vel(self)-> None:
         """最終的な /cmd_vel を出力する。"""
         if not self.go_flag:
             # NOGO のときは必ず停止
             cmd_msg = self.default_stop_cmd
             self.get_logger().info("[NOGO]: stop\r")
         
-        # DWA ON の間は障害物停止を無視する
-        elif self.obstacle_detected and not self.dwa_active:
+        # 障害物検知中は停止
+        elif self.obstacle_detected:
             cmd_msg = self.default_stop_cmd
-            self.get_logger().info("Obstacle detected (DWA OFF): stop\r")
+            self.get_logger().info("Obstacle detected: stop\r")
             
         elif self.switch_publish_until is not None:
             cmd_msg = self.default_stop_cmd
@@ -241,7 +240,7 @@ class CmdVelControlNode(Node):
         else:
             cmd_msg = self.current_cmd_vel
             if self.dwa_active:
-                self.get_logger().info("DWA ON: ignore obstacle and run normally\r")
+                self.get_logger().info("DWA ON: normal operation\r")
             else:
                 self.get_logger().info("Normal operation\r")
 
@@ -342,7 +341,7 @@ class CmdVelControlNode(Node):
                 if self.current_switch_point_index < len(self.switch_points):
                     self.current_switch_point = \
                         self.switch_points[self.current_switch_point_index]
-               
+
     def switch_publish_timer_cb(self):
         """
         スイッチポイント到達時に、一定時間 True を連続 publish するための Timer。
@@ -375,20 +374,12 @@ class CmdVelControlNode(Node):
             self.goal_pub_2.publish(msg_bool)
             self.get_logger().info("Publishing gnss_dwa_on = True\r")
 
-         
     def obstacle_callback(self, msg: Bool):
         """
         センサ値を内部変数に書き込むだけ。
         停止/再開の判断は update_obstacle_state() の Timer 側で行う。
-
-        - dwa_active が True のときは「障害物処理そのものを無視」するので、
-          センサ値も更新しない。
+        DWA ON/OFF に関わらず常に更新する。
         """
-        if self.dwa_active:
-            # DWA 有効中は障害物を完全に無視（内部状態も変えない）
-            return
-
-        # DWA OFF のときのみ生のセンサ値を更新
         self.obstacle_raw = msg.data
 
     def update_obstacle_state(self):
