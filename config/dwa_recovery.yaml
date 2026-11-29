@@ -1,0 +1,4 @@
+decision_control_node:
+  ros__parameters:
+    recovery_turn_duration: 2.0  # 最大旋回時間 [秒]
+    recovery_turn_speed: 0.15    # 角速度 [rad/s]。正は左、負は右

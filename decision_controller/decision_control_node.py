@@ -10,7 +10,10 @@ import tty
 import select
 import threading
 import math
+from time import monotonic
 from rclpy.duration import Duration  
+
+from .dwa_recovery import DwaRecovery
 
 
 class CmdVelControlNode(Node):
@@ -123,6 +126,18 @@ class CmdVelControlNode(Node):
         self.dwa_timeout = 1.0  # [sec] この時間メッセージが来なければ OFF 扱い
         self.last_dwa_time = self.get_clock().now()
 
+        turn_duration = self.declare_parameter('recovery_turn_duration', 2.0).value
+        self.recovery_turn_speed = self.declare_parameter('recovery_turn_speed', 0.15).value
+        if not math.isfinite(turn_duration) or turn_duration <= 0.0:
+            raise ValueError('recovery_turn_duration must be positive and finite')
+        if not math.isfinite(self.recovery_turn_speed) or self.recovery_turn_speed == 0.0:
+            raise ValueError('recovery_turn_speed must be nonzero and finite')
+        self.dwa_recovery = DwaRecovery(turn_duration)
+        self.cmd_vel_lock = threading.Lock()
+        self.shutting_down = False
+        self.dwa_path_subscription = self.create_subscription(
+            Bool, '/exist_path', self.dwa_path_callback, 10)
+
         # 周期的に DWA のタイムアウトを監視する Timer（10Hz）
         self.dwa_check_timer = self.create_timer(
             0.1,
@@ -223,6 +238,17 @@ class CmdVelControlNode(Node):
     # ============================================================
     def publish_cmd_vel(self)-> None:
         """最終的な /cmd_vel を出力する。"""
+        with self.cmd_vel_lock:
+            if not self.shutting_down:
+                self.publisher.publish(self.select_cmd_vel())
+
+    def select_cmd_vel(self):
+        stop_requested = (
+            not self.go_flag or self.obstacle_detected or self.switch_publish_until is not None
+        )
+        turn = self.dwa_recovery.should_turn(
+            monotonic(), allowed=self.dwa_active and not stop_requested, timeout=self.dwa_timeout)
+
         if not self.go_flag:
             # NOGO のときは必ず停止
             cmd_msg = self.default_stop_cmd
@@ -236,7 +262,13 @@ class CmdVelControlNode(Node):
         elif self.switch_publish_until is not None:
             cmd_msg = self.default_stop_cmd
             self.get_logger().info("At Switch Point publish period: stop\r")
-        
+
+        elif self.dwa_active and self.dwa_recovery.blocked_since is not None:
+            cmd_msg = self.default_stop_cmd
+            if turn:
+                cmd_msg = Twist()
+                cmd_msg.angular.z = self.recovery_turn_speed
+
         else:
             cmd_msg = self.current_cmd_vel
             if self.dwa_active:
@@ -244,7 +276,7 @@ class CmdVelControlNode(Node):
             else:
                 self.get_logger().info("Normal operation\r")
 
-        self.publisher.publish(cmd_msg)
+        return cmd_msg
 
     # ============================================================
     # Callbacks
@@ -443,6 +475,16 @@ class CmdVelControlNode(Node):
             # その後は obstacle_raw が False になるまで、
             # 同じ障害物に対しては「再度止まらない」
 
+    def dwa_path_callback(self, msg: Bool):
+        with self.cmd_vel_lock:
+            was_blocked = self.dwa_recovery.blocked_since is not None
+            self.dwa_recovery.observe_path(msg.data, monotonic(), self.dwa_timeout)
+            changed = was_blocked != (self.dwa_recovery.blocked_since is not None)
+            if self.dwa_active and changed:
+                self.current_cmd_vel = self.default_stop_cmd
+        if self.dwa_active and changed:
+            self.publish_cmd_vel()
+
     def dwa_active_callback(self, msg: Bool):
         """
         DWA からのフラグが来るたびに現在時刻を更新。
@@ -452,7 +494,10 @@ class CmdVelControlNode(Node):
         now = self.get_clock().now()
         self.last_dwa_time = now  # タイムスタンプ更新
 
-        self.dwa_active = msg.data
+        if msg.data:
+            self.dwa_active = True
+        else:
+            self.disable_dwa()
         state = "ON" if self.dwa_active else "OFF"
         self.get_logger().info(f"DWA callback received: {state}\r")
 
@@ -461,20 +506,34 @@ class CmdVelControlNode(Node):
         now = self.get_clock().now()
         dt = (now - self.last_dwa_time).nanoseconds * 1e-9  # 秒に変換
 
-        if dt > self.dwa_timeout:
-            if self.dwa_active:
-                self.get_logger().info(
-                    f"DWA timeout ({dt:.2f}s). Setting DWA OFF.\r"
-                    )
+        if self.dwa_active and dt > self.dwa_timeout:
+            self.get_logger().info(f"DWA timeout ({dt:.2f}s). Setting DWA OFF.\r")
+            self.disable_dwa()
+        elif self.dwa_active and self.dwa_recovery.blocked_since is not None:
+            self.publish_cmd_vel()
+
+    def disable_dwa(self):
+        with self.cmd_vel_lock:
+            was_active = self.dwa_active
             self.dwa_active = False
+            interrupted = was_active and self.dwa_recovery.blocked_since is not None
+            if interrupted:
+                self.current_cmd_vel = self.default_stop_cmd
+                self.dwa_recovery.cancel_turn(monotonic())
+        if interrupted:
+            self.publish_cmd_vel()
 
     # ============================================================
     # Shutdown
     # ============================================================
     def shutdown_node(self):
         """ノードをシャットダウンし、/cmd_vel を停止させる。"""
-        self.get_logger().info('Shutting down the node.\r')
-        self.publisher.publish(self.default_stop_cmd)
+        with self.cmd_vel_lock:
+            if self.shutting_down:
+                return
+            self.shutting_down = True
+            self.get_logger().info('Shutting down the node.\r')
+            self.publisher.publish(self.default_stop_cmd)
 
         # rclpy の Timer はノード破棄時に自動で止まる
 
