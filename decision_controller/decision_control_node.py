@@ -60,8 +60,7 @@ class CmdVelControlNode(Node):
         # =========================
         # Odom 座標系での停止ポイントリストを格納すること！
         self.stop_points = [
-            #`emcl no point wo insert suru.`
-            (104.99480290518848,-25.67541363388848), # 横断歩道１（emclのodom座標系での位置）
+            (110.16, -3.35), # 横断歩道1　型：/emcl_odom_pub 
             (33.253646,  72.491326),  # 横断歩道2 # TODO 更新
             #(63.6472,  35.7471),  # 横断歩道2
             #(140.067,  29.0186),  # 横断歩道3
@@ -71,7 +70,7 @@ class CmdVelControlNode(Node):
             #(224.8,   -97.1773),  # 点字2
             ]   
         
-        self.distance_threshold = 1.28 #[m]
+        self.distance_threshold = 0.45 #[m]
         self.current_stop_point_index = 0 # 最初の停止ポイントからスタート
         self.current_target = self.stop_points[self.current_stop_point_index]
 
@@ -82,7 +81,7 @@ class CmdVelControlNode(Node):
         
         
         self.switch_points = [
-            (-96.202789,110.374151),# GNSS→EMCL ① /gnss_emcl_1 に対応
+            (-84.3721,107.527),# GNSS→EMCL ① /gnss_emcl_1 に対応-84.3721,107.527
             (117.7096,-17.4984),  # EMCL→GNSS   /emcl_gnss_1 に対応  (EMCL のodom座標系での位置) 
             # 
             ]
@@ -314,7 +313,7 @@ class CmdVelControlNode(Node):
             f"Target: ({target_x:.2f}, {target_y:.2f})\r"
         )
 
-        if distance_to_target < self.distance_threshold - 1.2:
+        if distance_to_target < self.distance_threshold:
             if self.current_target == self.goal:
                 # ゴール到達
                 self.get_logger().info("ゴールに到達しました。NOGO状態に切り替えます。\r")
