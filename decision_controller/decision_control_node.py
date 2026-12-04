@@ -244,12 +244,15 @@ class CmdVelControlNode(Node):
             if not self.shutting_down:
                 self.publisher.publish(self.select_cmd_vel())
 
-    def select_cmd_vel(self):
-        stop_requested = (
-            not self.go_flag or self.obstacle_detected or self.switch_publish_until is not None
+    def recovery_allowed(self):
+        return (
+            self.dwa_active and self.go_flag and not self.obstacle_detected
+            and self.switch_publish_until is None
         )
+
+    def select_cmd_vel(self):
         turn_direction = self.dwa_recovery.turn_direction(
-            monotonic(), allowed=self.dwa_active and not stop_requested, timeout=self.dwa_timeout)
+            monotonic(), allowed=self.recovery_allowed(), timeout=self.dwa_timeout)
 
         if not self.go_flag:
             # NOGO のときは必ず停止
@@ -480,7 +483,8 @@ class CmdVelControlNode(Node):
     def dwa_path_callback(self, msg: Bool):
         with self.cmd_vel_lock:
             was_blocked = self.dwa_recovery.blocked_since is not None
-            self.dwa_recovery.observe_path(msg.data, monotonic(), self.dwa_timeout)
+            self.dwa_recovery.observe_path(
+                msg.data, monotonic(), self.dwa_timeout, allowed=self.recovery_allowed())
             changed = was_blocked != (self.dwa_recovery.blocked_since is not None)
             if self.dwa_active and changed:
                 self.current_cmd_vel = self.default_stop_cmd

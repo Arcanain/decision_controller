@@ -27,17 +27,21 @@ class DwaRecovery:
 
         self.blocked_since = None
         self.last_report = None
+        self._eligible_since = None
         self._turn_started_at = None
-        self._cancelled = False
 
-    def observe_path(self, exists, now, timeout):
+    def observe_path(self, exists, now, timeout, *, allowed):
         if exists:
             self.blocked_since = None
-            self._turn_started_at = None
-            self._cancelled = False
-        elif self.blocked_since is None or now - self.last_report >= timeout:
-            self.blocked_since = now
             self.cancel_turn()
+        else:
+            if self.blocked_since is None or now - self.last_report >= timeout:
+                self.blocked_since = now
+                self.cancel_turn()
+            if not allowed:
+                self.cancel_turn()
+            elif self._eligible_since is None:
+                self._eligible_since = now
         self.last_report = now
 
     def turn_direction(self, now, *, allowed, timeout) -> int:
@@ -47,10 +51,10 @@ class DwaRecovery:
         if not allowed or now - self.last_report >= timeout:
             self.cancel_turn()
             return 0
-        if self._cancelled:
+        if self._eligible_since is None:
             return 0
         if self._turn_started_at is None:
-            if now - self.blocked_since < self.STUCK_SECONDS:
+            if now - self._eligible_since < self.STUCK_SECONDS:
                 return 0
             self._turn_started_at = now
 
@@ -61,5 +65,5 @@ class DwaRecovery:
         return 1 if attempt % 2 == 0 else -1
 
     def cancel_turn(self):
-        if self._turn_started_at is not None:
-            self._cancelled = True
+        self._eligible_since = None
+        self._turn_started_at = None
