@@ -1,33 +1,65 @@
+from bisect import bisect_right
+from math import isfinite
+
+
 class DwaRecovery:
-    """Try one turn after two seconds of continuous false /exist_path reports."""
+    """Alternate turn directions after two seconds of continuous false reports."""
 
     STUCK_SECONDS = 2.0
 
-    def __init__(self, turn_duration):
-        self.turn_duration = turn_duration
+    def __init__(self, initial_duration, ratio, max_attempts):
+        if not isfinite(initial_duration) or initial_duration <= 0.0:
+            raise ValueError('recovery_turn_initial_duration must be positive and finite')
+        if not isfinite(ratio) or ratio <= 1.0:
+            raise ValueError('recovery_turn_ratio must be finite and greater than one')
+        if max_attempts < 1:
+            raise ValueError('recovery_turn_max_attempts must be positive')
+
+        self._turn_deadlines = []
+        elapsed = 0.0
+        duration = initial_duration
+        for _ in range(max_attempts):
+            elapsed += duration
+            if not isfinite(elapsed):
+                raise ValueError('the total recovery turn duration must be finite')
+            self._turn_deadlines.append(elapsed)
+            duration *= ratio
+
         self.blocked_since = None
         self.last_report = None
-        self.turn_end = None
+        self._turn_started_at = None
+        self._cancelled = False
 
     def observe_path(self, exists, now, timeout):
         if exists:
             self.blocked_since = None
-            self.turn_end = None
+            self._turn_started_at = None
+            self._cancelled = False
         elif self.blocked_since is None or now - self.last_report >= timeout:
             self.blocked_since = now
-            self.cancel_turn(now)
+            self.cancel_turn()
         self.last_report = now
 
-    def should_turn(self, now, *, allowed, timeout):
+    def turn_direction(self, now, *, allowed, timeout) -> int:
+        """Return the configured direction multiplier, or zero when stopped."""
         if self.blocked_since is None:
-            return False
+            return 0
         if not allowed or now - self.last_report >= timeout:
-            self.cancel_turn(now)
-            return False
-        if self.turn_end is None and now - self.blocked_since >= self.STUCK_SECONDS:
-            self.turn_end = now + self.turn_duration
-        return self.turn_end is not None and now < self.turn_end
+            self.cancel_turn()
+            return 0
+        if self._cancelled:
+            return 0
+        if self._turn_started_at is None:
+            if now - self.blocked_since < self.STUCK_SECONDS:
+                return 0
+            self._turn_started_at = now
 
-    def cancel_turn(self, now):
-        if self.turn_end is not None:
-            self.turn_end = min(now, self.turn_end)
+        elapsed = now - self._turn_started_at
+        attempt = bisect_right(self._turn_deadlines, elapsed)
+        if attempt == len(self._turn_deadlines):
+            return 0
+        return 1 if attempt % 2 == 0 else -1
+
+    def cancel_turn(self):
+        if self._turn_started_at is not None:
+            self._cancelled = True

@@ -34,6 +34,10 @@ class CmdVelControlNode(Node):
 
         # /obstacle_detected: 障害物検知（True = 障害物あり）
         self.obstacle_subscription = self.create_subscription(Bool,'obstacle_detected',self.obstacle_callback,10)
+        # emcl ^ purepursuitの時はsplidar が出している
+        # gnss ^ dwaの時は，lidar_based_obstacle_detectionが出している
+        # なので，前者の時は障害物は長方形（扇）で検知して停止し，後者の時は別途定義した領域で検知したギリギリの時だけ停止する
+        # obstacle_detectedの仕組みで停止した時は10秒間停止する．その後再開する．
 
         # /dwa_active: DWA が現在有効かどうか
         self.dwa_active_subscription = self.create_subscription(Bool,'dwa_active',self.dwa_active_callback,10)
@@ -55,12 +59,13 @@ class CmdVelControlNode(Node):
         self.default_stop_cmd.linear.x = 0.0
         self.default_stop_cmd.angular.z = 0.0
 
+        # TODO 閾値を別々のパラメータにする，ポイントごとに変えたい→ （x,y,d）のタプルにしたいかも
         # =========================
         # 停止ポイント / ゴール
         # =========================
         # Odom 座標系での停止ポイントリストを格納すること！
         self.stop_points = [
-            (110.16, -3.35), # 横断歩道1　型：/emcl_odom_pub 
+            (110.16, -3.35), # 横断歩道1　型：/emcl_odom_pub なので，emclでの自己位置推定の値が来る
             (33.253646,  72.491326),  # 横断歩道2 # TODO 更新
             #(63.6472,  35.7471),  # 横断歩道2
             #(140.067,  29.0186),  # 横断歩道3
@@ -125,23 +130,21 @@ class CmdVelControlNode(Node):
         self.dwa_timeout = 1.0  # [sec] この時間メッセージが来なければ OFF 扱い
         self.last_dwa_time = self.get_clock().now()
 
-        turn_duration = self.declare_parameter('recovery_turn_duration', 2.0).value
-        self.recovery_turn_speed = self.declare_parameter('recovery_turn_speed', 0.15).value
-        if not math.isfinite(turn_duration) or turn_duration <= 0.0:
-            raise ValueError('recovery_turn_duration must be positive and finite')
+        self.dwa_recovery = DwaRecovery(
+            initial_duration=self.declare_parameter('recovery_turn_initial_duration', 2.0).value,
+            ratio=self.declare_parameter('recovery_turn_ratio', 2.0).value,
+            max_attempts=self.declare_parameter('recovery_turn_max_attempts', 5).value,
+        )
+        self.recovery_turn_speed = self.declare_parameter('recovery_turn_speed', 0.3).value
         if not math.isfinite(self.recovery_turn_speed) or self.recovery_turn_speed == 0.0:
             raise ValueError('recovery_turn_speed must be nonzero and finite')
-        self.dwa_recovery = DwaRecovery(turn_duration)
         self.cmd_vel_lock = threading.Lock()
         self.shutting_down = False
-        self.dwa_path_subscription = self.create_subscription(
-            Bool, '/exist_path', self.dwa_path_callback, 10)
+
+        self.dwa_path_subscription = self.create_subscription(Bool, '/exist_path', self.dwa_path_callback, 10)
 
         # 周期的に DWA のタイムアウトを監視する Timer（10Hz）
-        self.dwa_check_timer = self.create_timer(
-            0.1,
-            self.check_dwa_timeout
-        )
+        self.dwa_check_timer = self.create_timer(0.1, self.check_dwa_timeout)
 
         # =========================
         # キーボード入力スレッド
@@ -245,7 +248,7 @@ class CmdVelControlNode(Node):
         stop_requested = (
             not self.go_flag or self.obstacle_detected or self.switch_publish_until is not None
         )
-        turn = self.dwa_recovery.should_turn(
+        turn_direction = self.dwa_recovery.turn_direction(
             monotonic(), allowed=self.dwa_active and not stop_requested, timeout=self.dwa_timeout)
 
         if not self.go_flag:
@@ -264,9 +267,9 @@ class CmdVelControlNode(Node):
 
         elif self.dwa_active and self.dwa_recovery.blocked_since is not None:
             cmd_msg = self.default_stop_cmd
-            if turn:
+            if turn_direction:
                 cmd_msg = Twist()
-                cmd_msg.angular.z = self.recovery_turn_speed
+                cmd_msg.angular.z = self.recovery_turn_speed * turn_direction
 
         else:
             cmd_msg = self.current_cmd_vel
@@ -518,7 +521,7 @@ class CmdVelControlNode(Node):
             interrupted = was_active and self.dwa_recovery.blocked_since is not None
             if interrupted:
                 self.current_cmd_vel = self.default_stop_cmd
-                self.dwa_recovery.cancel_turn(monotonic())
+                self.dwa_recovery.cancel_turn()
         if interrupted:
             self.publish_cmd_vel()
 
