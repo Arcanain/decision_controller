@@ -3,7 +3,6 @@ from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool
-from geometry_msgs.msg import PoseStamped 
 import sys
 import termios
 import tty
@@ -59,27 +58,26 @@ class CmdVelControlNode(Node):
         self.default_stop_cmd.linear.x = 0.0
         self.default_stop_cmd.angular.z = 0.0
 
-        # TODO 閾値を別々のパラメータにする，ポイントごとに変えたい→ （x,y,d）のタプルにしたいかも
         # =========================
         # 停止ポイント / ゴール
         # =========================
         # Odom 座標系での停止ポイントリストを格納すること！
         self.stop_points = [
-            (110.16, -3.35), # 横断歩道1　型：/emcl_odom_pub なので，emclでの自己位置推定の値が来る
-            (33.253646,  72.491326),  # 横断歩道2 # TODO 更新
-            #(63.6472,  35.7471),  # 横断歩道2
-            #(140.067,  29.0186),  # 横断歩道3
-            #(223.646, -68.5382),  # 白線1
-            #(222.879, -75.2085),  # 点字1
-            #(221.272, -95.0025),  # 白線2
-            #(224.8,   -97.1773),  # 点字2
+            (110.16, -3.35, 0.45), # 横断歩道1　型：/emcl_odom_pub なので，emclでの自己位置推定の値が来る
+            (33.253646, 72.491326, 0.45),  # 横断歩道2 # TODO 更新
+            #(63.6472,  35.7471, 0.45),  # 横断歩道2
+            #(140.067,  29.0186, 0.45),  # 横断歩道3
+            #(223.646, -68.5382, 0.45),  # 白線1
+            #(222.879, -75.2085, 0.45),  # 点字1
+            #(221.272, -95.0025, 0.45),  # 白線2
+            #(224.8,   -97.1773, 0.45),  # 点字2
             ]   
         
-        self.distance_threshold = 0.45 #[m]
-        self.current_stop_point_index = 0 # 最初の停止ポイントからスタート
-        self.current_target = self.stop_points[self.current_stop_point_index]
+        self.switch_distance_threshold = 0.45
 
-        self.goal = (-50.0, -50.0)   # 最終ゴール
+        self.goal = (-50.0, -50.0, 0.45)   # 最終ゴール
+        self.current_stop_point_index = 0 # 最初の停止ポイントからスタート
+        self.current_target = self.stop_points[0] if self.stop_points else self.goal
 
         # 停止ポイント到達フラグ
         self.reached_target_flag = False
@@ -216,11 +214,8 @@ class CmdVelControlNode(Node):
             self.get_logger().info("No reached target flag. Ignore 'p' key.\r")
             return
         self.get_logger().info("Resuming to the next target.\r")
-        
-        self.reached_target_flag = False
-        self.go_flag = True
 
-        # 次の停止ポイント or ゴールへ
+        self.reached_target_flag = False
         self.current_stop_point_index += 1
         if self.current_stop_point_index < len(self.stop_points):
             self.current_target = self.stop_points[self.current_stop_point_index]
@@ -232,6 +227,7 @@ class CmdVelControlNode(Node):
             self.get_logger().info(
                 f"All stop points passed. Heading to goal: {self.goal}\r"
             )
+        self.go_flag = True
             
         self.publish_cmd_vel()
 
@@ -308,9 +304,8 @@ class CmdVelControlNode(Node):
         # =========================
         # 停止ポイント / ゴールの距離チェック
         # =========================
-        target_x, target_y = self.current_target
+        target_x, target_y, radius = self.current_target
         distance_to_target = math.hypot(target_x - current_x, target_y - current_y)
-
         self.get_logger().info(
             f"Distance to [STOP] Target(index) {self.current_stop_point_index}: {distance_to_target:.2f}\r"
         )
@@ -319,23 +314,17 @@ class CmdVelControlNode(Node):
             f"Target: ({target_x:.2f}, {target_y:.2f})\r"
         )
 
-        if distance_to_target < self.distance_threshold:
-            if self.current_target == self.goal:
-                # ゴール到達
-                self.get_logger().info("ゴールに到達しました。NOGO状態に切り替えます。\r")
-                self.go_flag = False
-                self.reached_target_flag = False  # ゴールは「次へ進む」対象ではない想定
-                self.publish_cmd_vel()
-            else:
-                # 停止ポイント到達 → NOGO に切り替え
+        if distance_to_target < radius:
+            self.go_flag = False
+            self.reached_target_flag = self.current_stop_point_index < len(self.stop_points)
+            if self.reached_target_flag:
                 self.get_logger().info(
                     f"停止ポイント {self.current_stop_point_index + 1} : "
-                    f"{self.stop_points[self.current_stop_point_index]} に到達。"
-                    "NOGO状態に切り替えます。\r"
+                    f"{self.current_target} に到達。NOGO状態に切り替えます。\r"
                 )
-                self.go_flag = False
-                self.reached_target_flag = True
-                self.publish_cmd_vel()
+            else:
+                self.get_logger().info("ゴールに到達しました。NOGO状態に切り替えます。\r")
+            self.publish_cmd_vel()
 
         # =========================
         # スイッチポイントの距離チェック
@@ -358,7 +347,7 @@ class CmdVelControlNode(Node):
             )
 
 
-            if distance_to_switch < self.distance_threshold:
+            if distance_to_switch < self.switch_distance_threshold:
                 # ==== ここが「到達したときに一度だけやる仕事」 ====
                 # どのスイッチポイントに到達したか記録（0,1,...）
                 self.switch_reached_id = self.current_switch_point_index
