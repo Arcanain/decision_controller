@@ -10,7 +10,8 @@ import select
 import threading
 import math
 from time import monotonic
-from rclpy.duration import Duration  
+from rclpy.duration import Duration 
+from rcl_interfaces.msg import SetParametersResult 
 
 from .dwa_recovery import DwaRecovery
 
@@ -63,15 +64,24 @@ class CmdVelControlNode(Node):
         # =========================
         # Odom 座標系での停止ポイントリストを格納すること！
         self.stop_points = [
-            (110.16, -3.35, 0.45), # 横断歩道1　型：/emcl_odom_pub なので，emclでの自己位置推定の値が来る
-            (33.253646, 72.491326, 0.45),  # 横断歩道2 # TODO 更新
-            #(63.6472,  35.7471, 0.45),  # 横断歩道2
-            #(140.067,  29.0186, 0.45),  # 横断歩道3
-            #(223.646, -68.5382, 0.45),  # 白線1
-            #(222.879, -75.2085, 0.45),  # 点字1
-            #(221.272, -95.0025, 0.45),  # 白線2
-            #(224.8,   -97.1773, 0.45),  # 点字2
-            ]   
+            (110.160000, -3.350000, 0.45),  #  1: 元#1 emcl（/emcl_odom_pub の座標）
+            (33.253646, 72.491326, 0.45),  #  2: 元#2
+            (122.188407, 57.978327, 0.45),  #  3: 元#3
+            (145.507453, 55.970276, 0.45),  #  4: 元#4
+            (241.384944, 113.960963, 0.45),  #  5: 元#5
+            (248.507000, 190.514000, 0.45),  #  6: 元#11 経路上に 0.3 m 寄せた（元 (248.210033, 190.535835)）
+            (248.714294, 194.941033, 0.45),  #  7: 元#12
+            (454.739000, 134.908000, 0.45),  #  8: 元#13 経路上に 0.61 m 寄せた（元 (455.126695, 134.441903)）
+            (434.711000, -60.287600, 0.45),  #  9: 元#14 経路上に 4.14 m 寄せた（元 (437.744334, -63.104072)）
+            (453.433967, 123.390029, 0.45),  # 10: 元#15
+            (278.958971, 202.198848, 0.45),  # 11: 元#16
+            (265.070671, 195.052473, 0.45),  # 12: 元#17
+            (241.880109, 121.706102, 0.45),  # 13: 元#18
+            (151.235940, 52.375214, 0.45),  # 14: 元#19
+            (127.943901, 54.549693, 0.45),  # 15: 元#20
+            (44.629450, 66.044517, 0.45),  # 16: 元#21
+            (11.916190, 72.868565, 0.45),  # 17: 元#22
+        ]
         
         self.switch_distance_threshold = 0.45
 
@@ -116,7 +126,9 @@ class CmdVelControlNode(Node):
         # ① 障害物検知 → 即停止
         # ② obstacle_stop_duration 秒間は停止
         # ③ それを過ぎたら「一度だけ」再開（同じ連続検知に対しては再度止まらない）
-        self.obstacle_stop_duration = 10.0  # [sec]
+        #self.obstacle_stop_duration = 40.0  # [sec]
+        self.obstacle_stop_duration = self.declare_parameter('obstacle_stop_duration', 40.0).value  # [sec]
+        self.add_on_set_parameters_callback(self.on_parameter_change)
 
         # 障害物の状態を周期的に監視する Timer（例: 10Hz）
         self.obstacle_check_timer = self.create_timer(0.1, self.update_obstacle_state)
@@ -407,6 +419,15 @@ class CmdVelControlNode(Node):
         DWA ON/OFF に関わらず常に更新する。
         """
         self.obstacle_raw = msg.data
+
+    def on_parameter_change(self, params):
+        """obstacle_stop_duration を動いている途中で変える（inf なら障害物が消えるまで止まり続ける）。"""
+        for p in params:
+            if p.name == 'obstacle_stop_duration':
+                if not (p.value > 0.0):   # 0 以下と NaN は受け付けない（inf は受け付ける）
+                    return SetParametersResult(successful=False, reason='must be > 0 (inf allowed)')
+                self.obstacle_stop_duration = float(p.value)
+        return SetParametersResult(successful=True)
 
     def update_obstacle_state(self):
         """
