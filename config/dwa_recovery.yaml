@@ -3,4 +3,4 @@ decision_control_node:
     recovery_turn_initial_duration: 2.0  # 初回の旋回時間 [秒]
     recovery_turn_ratio: 2.0             # 次の旋回時間の倍率
     recovery_turn_max_attempts: 5        # 左右を合わせた最大旋回回数
-    recovery_turn_speed: 0.3             # 角速度 [rad/s]。正なら左から開始
+    recovery_turn_speed: 0.6            # 角速度 [rad/s]。正なら左から開始
